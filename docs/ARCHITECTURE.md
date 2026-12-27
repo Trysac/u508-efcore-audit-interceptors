@@ -1,31 +1,36 @@
 # Architecture
 
-## Purpose
+`Trysac.EfcoreAuditInterceptors` has no state of its own beyond a per-context pending list: two `SaveChangesInterceptor` classes, a model helper and a context helper.
 
-`Trysac.EfcoreAuditInterceptors` is a small, dependency-free .NET library: EF Core interceptors for audit fields, a change log and soft delete, with global query filters that hide deleted rows
+## Components
 
-## Shape
+| Type | Role |
+|---|---|
+| `IAuditable`, `ISoftDeletable` | Opt-in interfaces for entities. |
+| `ICurrentUser` | Supplies the user name; null or blank becomes `AuditOptions.SystemUser` (`system`). |
+| `AuditInterceptor` | Stamps audit fields and optionally adds `AuditEntry` rows to the same save. |
+| `SoftDeleteInterceptor` | Converts a deleted `ISoftDeletable` entry into an update of `IsDeleted` and `DeletedAt`. |
+| `AuditModelBuilderExtensions` | `UseSoftDeleteFilters()` adds the named filter `soft-delete` to root soft deletable types; `UseAuditLog()` maps `AuditEntry` to table `AuditEntries`. |
+| `SoftDeleteContextExtensions` | `Restore(entity)`. |
+| `AuditException` | Base error with a stable `Code`. |
 
-```text
-caller code --> namespace Trysac.EfcoreAuditInterceptors (src/)
-                    |
-                    +-- static classes with pure functions; no I/O, no global mutable state
-                    +-- internal helpers (optional)
-```
+## Save flow
 
-- **Public API**: every `public` type and member of the assembly. `internal` types may change
-  without a major version.
-- **Errors**: invalid input throws an `ArgumentException` subclass of the library (such as
-  `BlankInputException`) documented with `<exception>`; null arguments throw
-  `ArgumentNullException`. The library never writes to the console or exits.
-- **Side effects**: none. If a feature needs I/O, accept a `Stream`, a `TextReader` or a small
-  interface instead of opening resources, and record the choice in an ADR.
+1. `SoftDeleteInterceptor` turns `Deleted` entries into `Unchanged` and sets only `IsDeleted` and `DeletedAt`, so the SQL is an `UPDATE` of two columns.
+2. `AuditInterceptor` runs `DetectChanges`, stamps `CreatedAt` and `CreatedBy` on inserts, stamps `UpdatedAt` and `UpdatedBy` on updates (and marks the created fields unmodified), then builds one `AuditEntry` per changed entity and adds them to the context. Modified entries without a changed property are skipped.
+3. EF Core saves entities and log rows in one transaction. The interceptor keeps the log rows per context; on failure or cancellation it detaches them, so a retry does not write duplicates; after a success it detaches them as well.
 
-## Quality contract
-
-`scripts/Check/` is the single definition of the gates; `fabrica.json` tells the factory and CI how
-to run it. See [TESTING.md](TESTING.md).
+The async overrides run the same synchronous code.
 
 ## Decisions
 
-Architecture decisions are recorded in [decisions/](decisions/) as numbered ADRs.
+- Interceptors, not `SaveChanges` overrides, so any context can opt in by registration.
+- The change log is written in the same save, which gives atomicity without a second transaction.
+- The filter is a named query filter (EF Core 10), so it combines with other filters and can be lifted alone.
+- Register `SoftDeleteInterceptor` before `AuditInterceptor` so a soft delete stamps `UpdatedAt` and `UpdatedBy`.
+- Database generated keys are unknown during `SavingChanges`; inserts of such entities log the key `(generated)`.
+- `ExecuteUpdate` and `ExecuteDelete` bypass interceptors and are a documented limit.
+
+## Limits enforced
+
+Logged string values are cut at `AuditOptions.MaxValueLength`; entity name, key and user are cut at 256 characters, the column length of `UseAuditLog()`. Error messages never contain entity values.
