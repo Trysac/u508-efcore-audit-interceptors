@@ -1,49 +1,87 @@
-# efcore-audit-interceptors
+# Trysac.EfcoreAuditInterceptors
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/Trysac/u508-efcore-audit-interceptors/actions/workflows/ci.yml/badge.svg)](https://github.com/Trysac/u508-efcore-audit-interceptors/actions/workflows/ci.yml)
 
-EF Core interceptors for audit fields, a change log and soft delete, with global query filters that hide deleted rows
+EF Core 10 SaveChanges interceptors for audit fields, an optional change log and soft delete, with a named global query filter that hides deleted rows. Audit columns and soft delete are often written by hand in each repository class, and one forgotten filter shows deleted rows. This library applies both rules in one place for every entity that opts in: `AuditInterceptor` stamps `IAuditable` fields and can write one `AuditEntry` per changed entity in the same save, `SoftDeleteInterceptor` turns `Remove` into an update, and `modelBuilder.UseSoftDeleteFilters()` hides deleted rows.
 
-## Problem
+## Installation
 
-Describe in two or three sentences the concrete problem this utility solves, who hits it, and what
-they do today without it. Replace this paragraph when the first real feature lands.
+The package `Trysac.EfcoreAuditInterceptors` is not published yet. Install it from the repository:
 
-## Install
-
-NuGet package `Trysac.EfcoreAuditInterceptors`. Until it is published to nuget.org, build it from a release
-tag with `dotnet pack src/Library.csproj`, then reference the package:
-
-```xml
-<PackageReference Include="Trysac.EfcoreAuditInterceptors" Version="0.1.0" />
+```bash
+git clone https://github.com/Trysac/u508-efcore-audit-interceptors.git
+dotnet add <your project> reference u508-efcore-audit-interceptors/src/Library.csproj
 ```
 
-Requires .NET 10 or newer. No dependencies outside the base class library.
+It targets .NET 10 and depends on `Microsoft.EntityFrameworkCore.Relational` 10.x. Named query filters need EF Core 10.
 
 ## Usage
 
+1. Implement `IAuditable` and/or `ISoftDeletable` on your entities, and `ICurrentUser` in your application.
+2. Call `modelBuilder.UseAuditLog()` (only for the change log) and `modelBuilder.UseSoftDeleteFilters()` at the end of `OnModelCreating`.
+3. Register the interceptors. Register `SoftDeleteInterceptor` first.
+
 ```csharp
-using Trysac.EfcoreAuditInterceptors;
-
-// Normalize trims surrounding whitespace and lower-cases the text.
-var name = Text.Normalize("  Hello World "); // "hello world"
-
-// Blank input is rejected explicitly instead of returning an empty string.
-Text.Normalize("   "); // throws BlankInputException ("input is blank")
+var user = new CurrentUser("alice");   // your ICurrentUser
+var options = new DbContextOptionsBuilder<AppDb>()
+    .UseSqlite(connection)
+    .AddInterceptors(
+        new SoftDeleteInterceptor(),
+        new AuditInterceptor(user, TimeProvider.System, new AuditOptions { WriteChangeLog = true }))
+    .Options;
+using var db = new AppDb(options);     // OnModelCreating calls UseAuditLog() and UseSoftDeleteFilters()
 ```
 
-## Documentation
+Behaviour:
 
-- [Architecture](docs/ARCHITECTURE.md) and [decisions](docs/decisions/)
-- [Testing](docs/TESTING.md) and [security](docs/SECURITY.md)
-- [Project record](docs/PROJECT.md) and [stack](docs/STACK.md)
-- [Changelog](CHANGELOG.md) and [contributing guide](CONTRIBUTING.md)
+- Insert sets `CreatedAt` and `CreatedBy`; an update changes only `UpdatedAt` and `UpdatedBy`. The time comes from the injected `TimeProvider`, the user from `ICurrentUser`; a null or blank user is stored as `system`.
+- `Remove` on an `ISoftDeletable` entity becomes an `UPDATE` that sets `IsDeleted` and `DeletedAt`. `UseSoftDeleteFilters()` adds the named filter `soft-delete`, so `Count()` skips deleted rows and `IgnoreQueryFilters()` shows them. Other named filters, for example one by `TenantId`, keep working; `IgnoreQueryFilters([SoftDeleteFilter.Name])` lifts only the soft delete filter.
+- `context.Restore(entity)` sets `IsDeleted` to `false` and `DeletedAt` to `null` at the next save.
+- With `AuditOptions.WriteChangeLog = true` each save adds one `AuditEntry` per changed entity (`EntityName`, `Key`, `Action`, `Changes` as JSON of old and new values) in the same transaction. A property marked `[AuditIgnore]` never appears in `Changes`. If the save fails, no `AuditEntry` row remains.
+
+The test `ReadmeExampleTests` runs this example against a real SQLite database.
+
+## Public API
+
+- `AuditInterceptor(ICurrentUser, TimeProvider? = null, AuditOptions? = null)`: stamps audit fields and writes the change log.
+- `SoftDeleteInterceptor`: converts a deleted `ISoftDeletable` entry into an update.
+- `IAuditable`, `ISoftDeletable`, `ICurrentUser`: opt-in interfaces.
+- `AuditEntry`: log row with `EntityName`, `Key`, `Action`, `Changes`, `User`, `OccurredAt`.
+- `AuditActions`: `Insert`, `Update`, `Delete`, `Restore`.
+- `AuditOptions`: `WriteChangeLog` (default false), `MaxValueLength` (default 4096, must be at least 1), `SystemUser` (default `system`, must not be blank).
+- `AuditIgnoreAttribute`: excludes a property from `Changes`.
+- `modelBuilder.UseSoftDeleteFilters()`, `modelBuilder.UseAuditLog()` (table `AuditEntries`), `context.Restore(entity)`.
+- `AuditException`: base error with a stable `Code`. Codes: `invalid_options` (bad options in the constructor), `audit_log_not_in_model` (change log enabled but `UseAuditLog()` not called), default `audit_error`.
+
+## Limits
+
+- `ExecuteUpdate` and `ExecuteDelete` bypass interceptors: they write no audit fields, no change log and do not soft delete.
+- For an insert whose key is generated by the database the key does not exist yet while the save starts, so `AuditEntry.Key` is `(generated)`. Keys that the application assigns (for example a `Guid`) are logged exactly.
+- Binary values are logged as a size marker, and strings are cut at `AuditOptions.MaxValueLength` (default 4096). Entity name, key and user are cut at 256 characters.
+- Audit storage outside the database and a user interface are out of scope.
+
+## Why not manual audit columns
+
+Writing audit columns and filters by hand in each repository is the alternative this library replaces. It keeps the rule in one place instead.
+
+## Related
+
+The sister project u1413 covers another part of the same problem and is not copied here: [u1413-efcore-temporal-audit](https://github.com/Trysac/u1413-efcore-temporal-audit).
+
+## Security
+
+See [docs/SECURITY.md](docs/SECURITY.md) for the threat model and the limits.
 
 ## How to verify
 
-Run `make ci` from the repository root. It runs the same gate as the factory and CI, and it must pass before a pull request.
+```bash
+dotnet restore Library.sln --locked-mode
+dotnet test Library.sln
+dotnet run --project scripts/Check --
+```
+
+The tests use an in-memory SQLite database behind an open connection, never the EF in-memory provider, and no network. No external conformance suite is used.
 
 ## License
 
-[MIT](LICENSE) (c) 2026 Miguel Gomez
+MIT.

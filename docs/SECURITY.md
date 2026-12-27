@@ -2,26 +2,26 @@
 
 ## Threat model
 
-`Trysac.EfcoreAuditInterceptors` is a pure library without I/O. The main risks are:
+`Trysac.EfcoreAuditInterceptors` is a library without network or file I/O of its own; it writes through the EF Core context the application gives it.
 
-- **Supply chain**: a compromised NuGet package, SDK or CI action. Mitigation: base class library
-  only, every package pinned to an exact version with a committed `packages.lock.json` restored in
-  locked mode, `dotnet list package --vulnerable` (the NuGet advisory database) and OSV-Scanner over
-  the lock files in the gates, Dependabot weekly updates, actions pinned by commit SHA, minimal
-  workflow permissions, the SDK pinned in `global.json`.
-- **Leaked secrets**: tokens committed by mistake. Mitigation: `gitleaks` runs in the local gates
-  and in CI; `.env` files are git-ignored.
-- **Insecure code**: command injection, unsafe deserialization, disabled TLS validation.
-  Mitigation: the .NET analyzers (`latest-recommended`, including the security rules) and nullable
-  warnings as errors, and the factory's Semgrep rules (`.semgrep/factory-rules.yml`, `nosemgrep`
-  ignored); fix the code instead of silencing it.
-- **Untrusted input**: callers may pass hostile strings. Mitigation: validate input and throw
-  explicit, documented exceptions; never deserialize untrusted bytes with `BinaryFormatter`;
-  never start a shell with untrusted data.
+Defended:
 
-## Publishing
+- **Invalid options**: `AuditOptions.MaxValueLength` below 1 or a blank `SystemUser` throw `AuditException` with code `invalid_options`.
+- **Missing model configuration**: enabling the change log without `UseAuditLog()` throws `audit_log_not_in_model` instead of writing silently.
+- **Oversized values**: strings in the change log are cut at `MaxValueLength`; entity name, key and user are cut at 256 characters; binary values are logged as a size marker, not as content.
+- **Partial log writes**: on failure or cancellation the pending log rows are detached, so no `AuditEntry` is left tracked for a retry.
+- **Error messages**: they do not contain entity values.
+- **Serialization**: values are written with `Utf8JsonWriter` and `System.Text.Json`; no `BinaryFormatter`.
 
-Releases are git tags; publishing to nuget.org needs an account and an API key, which are never
-stored in the repository.
+Not defended:
+
+- **Caller identity**: the library trusts the user name returned by `ICurrentUser`; authentication and authorization are the application's job.
+- **Bypassed paths**: `ExecuteUpdate` and `ExecuteDelete` run outside the interceptors, so they write no audit fields, no log and do not soft delete.
+- **Tampering with the log**: `AuditEntries` is an ordinary table; nothing signs or protects it against writes by other code with database access.
+- **Sensitive data in the log**: properties are logged unless marked `[AuditIgnore]`; a password hash must be marked by the application.
+- **Hidden rows**: soft delete hides rows by query filter only; `IgnoreQueryFilters()` shows them, and the database still holds them.
+- **Supply chain**: dependencies are the EF Core 10 packages pinned by lock files; advisory checks run in the gates, as described in [STACK.md](STACK.md).
+
+## Reporting
 
 To report a vulnerability, see [SECURITY.md](../SECURITY.md).
