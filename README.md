@@ -62,11 +62,11 @@ The test `ReadmeExampleTests` runs this example against a real SQLite database.
 
 ## Why not manual audit columns
 
-Writing audit columns and filters by hand in each repository is the alternative this library replaces; the specification names no other library as the best-known alternative.
+Writing audit columns and filters by hand in each repository is the alternative this library replaces. It keeps the rule in one place instead.
 
 ## Related
 
-The sister project u1413 covers another part of the same problem and is not copied here: [search it among the repositories of the organization](https://github.com/Trysac?tab=repositories&q=u1413).
+The sister project u1413 covers another part of the same problem and is not copied here: [u1413-efcore-temporal-audit](https://github.com/Trysac/u1413-efcore-temporal-audit).
 
 ## Security
 
